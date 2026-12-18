@@ -1,4 +1,4 @@
-"""mx6 — training in MXFP4 with no master weights and no optimizer state."""
+"""mx6 — MXFP4 training layers and experimental FP4 kernels."""
 
 from .layer import MX6Linear, MX6BlockLinear, MXNLinear
 from .pack import (BLOCK, deployed_bytes, dequantize, persistent_bytes, quantize,

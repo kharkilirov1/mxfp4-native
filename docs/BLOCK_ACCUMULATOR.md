@@ -39,7 +39,6 @@ For comparison:
 | **MXFP4 + block-acc** | **4.50** | **11-bit block** | **2048** |
 | MXFP4 + 3-state per-param | 6.25 | 2-bit per-param | 3 |
 | MXFP4 + 9-state per-param | 8.25 | 4-bit per-param | 9 |
-| ternary C=11 (main) | 6.25 | 6-bit per-param | 63 |
 
 2048 block levels is far past the 9-state knee. The 3 stolen bits cost nothing;
 the extra byte costs 0.25 bits/param.

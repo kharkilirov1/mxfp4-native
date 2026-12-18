@@ -1,7 +1,7 @@
 # Literature: memory-cheap adaptive optimizers for a bit-budgeted counter
 
 Surveyed 2026-10-28 for the `mxfp4-native` design. The question is narrow: at 4-bit weights plus
-a 4-bit gradient integrator (8.25 bits/param, `docs/PHASE2.md`), which published mechanism can
+a 4-bit gradient integrator (8.25 bits/param), which published mechanism can
 supply the missing per-element adaptive step for **≤ 1 extra bit/param** (0.125 B/param = 1.5 GB
 at 12B)? All numbers below are *reported by the cited paper* unless marked as ours.
 

@@ -6,3 +6,15 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+*.zip
+*.tar.gz
+*.log
+*.pt
+*.safetensors
+.ipynb_checkpoints/
+
+# Local test runners and compiler caches
+/pytest-of-*/
+/torchinductor_*/
+/tmp????????/

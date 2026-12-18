@@ -34,7 +34,7 @@ def _e1():
 
 
 def _ns(**kw):
-    base = dict(lr=0.01, tern_lr=3e-2, adam_lr=3e-3, headroom=2.0, layers=2, heads=0, batch=2, seq=16, warmup=1,
+    base = dict(lr=0.01, adam_lr=3e-3, headroom=2.0, layers=2, heads=0, batch=2, seq=16, warmup=1,
                 steps=3, phase_steps=0, no_profile=True, topk=3, fused="off", seed=0, precision="fp32",
                 adam_impl="foreach", lg_native="on")
     base.update(kw)

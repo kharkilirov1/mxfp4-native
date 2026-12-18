@@ -55,7 +55,7 @@ def test_dense_nobias_has_no_bias_params_and_dense_bf16_does():
     n_bias = sum(m.out_features for m in _block_linears(twin))
     assert sum(p.numel() for p in twin.parameters()) - sum(p.numel() for p in nb.parameters()) == n_bias
     # every new arm's linears are bias-free
-    for arm in ("dense_rms", "qat_tern", "qat_fp4", "qat_e2m1lad"):
+    for arm in ("dense_rms", "qat_fp4", "qat_e2m1lad"):
         for m in _block_linears(e1.CharLM(arm, VOCAB, d=D, blocks=1)):
             assert getattr(m, "bias", None) is None
 
@@ -205,17 +205,6 @@ def _qat(mode, ste=True, i=64, o=8, seed=0):
     return e1.QATLinear(i, o, mode, ste=ste)
 
 
-def test_fq_tern_hand_case_and_values():
-    w = torch.tensor([[1.0, -2.0, 0.1, 0.4]])
-    gamma = (1.0 + 2.0 + 0.1 + 0.4) / 4                                   # per-row absmean = 0.875
-    assert torch.allclose(e1.fq_tern(w), torch.tensor([[gamma, -gamma, 0.0, 0.0]]))
-    torch.manual_seed(0)
-    big = torch.randn(16, 128)
-    q = e1.fq_tern(big)
-    g = big.abs().mean(dim=1, keepdim=True)
-    assert set(torch.unique((q / g).round()).tolist()) <= {-1.0, 0.0, 1.0}
-    assert torch.allclose(q / g, (q / g).round(), atol=1e-6)
-    assert torch.equal(e1.fq_tern(-big), -q)                              # odd map
 
 
 def _ref_nvfp4(w, mags):
@@ -257,7 +246,7 @@ def test_ladder_subset_is_coarser_than_full_e2m1():
     assert mse("fp4") < mse("e2m1lad")                                    # dropping rungs costs error
 
 
-@pytest.mark.parametrize("mode", ["tern", "fp4", "e2m1lad"])
+@pytest.mark.parametrize("mode", ["fp4", "e2m1lad"])
 def test_qat_forward_is_quantize_exactly_and_backward_is_ste(mode):
     lin = _qat(mode)
     x, c = torch.randn(5, 64), torch.randn(5, 8)
@@ -276,7 +265,7 @@ def test_qat_forward_is_quantize_exactly_and_backward_is_ste(mode):
         assert torch.equal(lin(x), torch.nn.functional.linear(x, q))
 
 
-@pytest.mark.parametrize("mode", ["tern", "fp4", "e2m1lad"])
+@pytest.mark.parametrize("mode", ["fp4", "e2m1lad"])
 def test_null_twin_rounding_without_ste_gives_zero_gradient(mode):
     lin = _qat(mode, ste=False)
     x = torch.randn(5, 64)
@@ -312,7 +301,7 @@ def test_qat_params_groups_lr_and_schedule(monkeypatch):
     assert math.isfinite(r["val"]) and r["bits"] == 96.0 and math.isnan(r["edge"])
 
 
-@pytest.mark.parametrize("arm", ["dense_nobias", "dense_rms", "qat_tern", "qat_fp4", "qat_e2m1lad"])
+@pytest.mark.parametrize("arm", ["dense_nobias", "dense_rms", "qat_fp4", "qat_e2m1lad"])
 def test_new_arms_run_end_to_end_with_weight_stats(arm):
     ids = torch.randint(0, VOCAB, (4000,))
     r = e1.run_arm(arm, 0, D, 4, 4, 32, ids, VOCAB, lr=0.01, adam_lr=3e-3, sched="cosine", eval_every=2)
@@ -354,11 +343,6 @@ def test_weight_stats_hand_cases():
 
 def test_weight_stats_reads_the_deployed_quantised_weight():
     torch.manual_seed(0)
-    model = e1.CharLM("qat_tern", VOCAB, d=D, blocks=1)
-    ws = e1.weight_stats(model)
-    assert ws["zero"] > 0.1                                               # ternary: real zeros in the DEPLOYED weight
-    latent_zero = sum(float((m.weight == 0).sum()) for m in _block_linears(model))
-    assert latent_zero == 0.0                                             # the latent fp32 weight has none
     mx = e1.CharLM("na_e2m1_c5", VOCAB, d=D, blocks=1)
     ws = e1.weight_stats(mx)
     assert ws["zero"] > 0.0 and ws["kurt"] > 1.0
@@ -594,17 +578,17 @@ def test_flags_route_lrs_and_set_globals(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(e1, "run_arm", fake_run_arm)
     base = ["--d", "32", "--steps", "2", "--seeds", "0", "--lr", "0.02", "--adam-lr", "0.004",
             "--dense-rms-lr", "0.03", "--data", str(data), "--arms",
-            "dense_nobias,dense_rms,qat_tern,qat_fp4,qat_e2m1lad,na_e2m1_c5"]
+            "dense_nobias,dense_rms,qat_fp4,qat_e2m1lad,na_e2m1_c5"]
     e1.main(base)
     assert seen == {"dense_nobias": (0.02, 0.0, 0.0), "dense_rms": (0.03, 0.0, 0.0),
-                    "qat_tern": (0.004, 0.0, 0.0), "qat_fp4": (0.004, 0.0, 0.0),   # --qat-lr defaults to --adam-lr
+                    "qat_fp4": (0.004, 0.0, 0.0),   # --qat-lr defaults to --adam-lr
                     "qat_e2m1lad": (0.004, 0.0, 0.0), "na_e2m1_c5": (0.02, 0.0, 0.0)}
     out = capsys.readouterr().out
     assert "gap arms: dense_rms_lr=0.03 qat_lr=0.004 counter_wd=0 scale_lr=0" in out
     assert "deployed weights of the 4 block linears" in out and "qat_fp4" in out
     seen.clear()
     e1.main(base + ["--qat-lr", "0.01", "--counter-wd", "0.3", "--scale-lr", "0.005", "--scale-format", "nvfp4"])
-    assert seen["qat_fp4"][0] == 0.01 and seen["qat_tern"][0] == 0.01 and seen["dense_rms"][0] == 0.03
+    assert seen["qat_fp4"][0] == 0.01 and seen["dense_rms"][0] == 0.03
     assert seen["na_e2m1_c5"] == (0.02, 0.3, 0.005)
 
 

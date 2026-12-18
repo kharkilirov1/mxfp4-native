@@ -156,7 +156,7 @@ def _e1():
 
 
 def _ns(**kw):
-    base = dict(lr=0.01, tern_lr=3e-2, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2, seq=16, warmup=1,
+    base = dict(lr=0.01, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2, seq=16, warmup=1,
                 steps=2, phase_steps=0, no_profile=True, topk=3, fused="off", seed=0)
     base.update(kw)
     return SimpleNamespace(**base)
@@ -175,9 +175,9 @@ def test_fp32_islands_skips_native_lg_layers_and_bench_runs():
     assert f["error"] is None and f["lg_gemm"] == "nvfp4_scaled_mm"               # CPU: falls back to the exact path
 
 
-def test_tern_counter_compile_is_reported_unsupported_not_failed():
+def test_dense_rms_compile_is_reported_unsupported_not_failed():
     bench, e1 = _bench(), _e1()
-    r = bench.bench_one("tern_counter", 32, "compile", _ns(), e1, 64, "cpu")
+    r = bench.bench_one("dense_rms", 32, "compile", _ns(), e1, 64, "cpu")
     assert r["error"].startswith("UNSUPPORTED") and r["unsupported"] is True
 
 

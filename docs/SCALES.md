@@ -1,6 +1,6 @@
 # Scales: how low-bit training chooses and tracks them
 
-Survey note, 2026-10-28, branch `mxfp4-native`. Context (`docs/PHASE2.md` Round 3): at 3000 steps
+Survey note, 2026-10-28, branch `mxfp4-native`. Context (Round 3): at 3000 steps
 Adam-QAT is 2.4097, our rule with an fp32 master 2.3951, in-weight accumulator + headroom 1.5 =
 2.4415 bits/char — a +0.032 gap to Adam-QAT after headroom removed 0.136 of 0.168. This note is
 about the **scale**, not the accumulator: `s = 2^(byte-127)` per 32 weights, recomputed from amax

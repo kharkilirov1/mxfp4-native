@@ -47,7 +47,7 @@ def _e1():
 
 
 def _ns(**kw):
-    base = dict(lr=0.01, tern_lr=3e-2, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2, seq=16, warmup=1,
+    base = dict(lr=0.01, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2, seq=16, warmup=1,
                 steps=2, phase_steps=0, no_profile=True, topk=3, fused="off", seed=0)
     base.update(kw)
     return SimpleNamespace(**base)
@@ -86,12 +86,10 @@ def test_resolve_shape_defaults_and_overrides():
 
 # ---- precision / adam / checkpoint ------------------------------------------------------------------------
 @needs_bf16
-@pytest.mark.parametrize("arm", ["dense_nobias", "qat_fp4", "na_fp4_c8", "lg6_fp4_h2", "tern_counter"])
+@pytest.mark.parametrize("arm", ["dense_nobias", "qat_fp4", "na_fp4_c8", "lg6_fp4_h2"])
 def test_every_arm_runs_under_bf16_autocast_with_fused_adam(arm):
     e1 = _e1()
     r = bench.bench_one(arm, 32, "eager", _ns(precision="bf16", adam_impl="fused"), e1, 64, "cpu")
-    if arm == "tern_counter" and r["error"] and "memory_native" in r["error"]:
-        pytest.skip(r["error"])
     assert r["error"] is None, r.get("traceback")
     assert r["finite"] and r["precision"] == "bf16" and r["adam_impl"] == "fused" and r["model_tflops"] > 0
     assert (r["fp32_islands"] > 0) == (arm not in ("dense_nobias", "qat_fp4"))        # counter linears are fp32 islands

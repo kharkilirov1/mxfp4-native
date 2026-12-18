@@ -1,7 +1,6 @@
-# Update: stochastic rounding on the E2M1 ladder — and why there is no error buffer
+# Stochastic rounding on the E2M1 ladder
 
-The rule that survived measurement. It needs no master weights, no optimizer state and —
-this is the part that changed — **no residual buffer**.
+This research note covers the variant without a residual buffer. The compact example uses a separate packed accumulator. Neither variant requires a full-precision master copy.
 
 ## Notation
 

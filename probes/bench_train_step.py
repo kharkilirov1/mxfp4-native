@@ -4,7 +4,7 @@
 One timed unit = ONE FULL TRAINING STEP of the same char-LM that probes/e1_quality.py trains
 (model built by e1_quality.build_model_opt: embeddings / LN / head on AdamW, block linears per arm):
     forward + cross-entropy + zero_grad + backward (incl. the in-backward counter / index update of the
-    mx6, lg and tern arms) + optimizer.step (AdamW for dense / qat arms and for emb / LN / head everywhere).
+    mx6 and lg arms) + optimizer.step (AdamW for dense / qat arms and for emb / LN / head everywhere).
 Synthetic uniform-random byte tokens (speed does not depend on the data), batch 32 x seq 128 by default, fp32
 (torch matmul precision "highest", like the quality runs; --matmul-precision high enables TF32).
 
@@ -21,7 +21,7 @@ Per (arm, d):  --warmup 30 steps, then --steps 100 timed steps. Reported:
             ANALYTIC training state of the block linears (see e1_quality's docstring: bits/8 x block-linear params).
 Each (arm, d) is fail-soft: an exception / OOM is recorded in the table and the JSON and the bench goes on.
 
-Arms (defaults): dense_nobias, qat_fp4, tern_counter (--tern-lr 3e-2), na_fp4_c8 (nvfp4, ladder headroom 2),
+Arms (defaults): dense_nobias, qat_fp4, na_fp4_c8 (nvfp4, ladder headroom 2),
 lg6_fp4_h2, lg8_fp4_h2 (the latent grid, mx6/latent_grid.py via probes/lg_ab.py). Any other e1_quality / lg_ab arm works.
 
   --compile     also run "<arm>+compile": na_* -> mx6's packed_na.enable_compile() (torch.compile of the decode / step
@@ -30,7 +30,7 @@ lg6_fp4_h2, lg8_fp4_h2 (the latent grid, mx6/latent_grid.py via probes/lg_ab.py)
                 in-backward update declared as a mutation), everything else (embeddings, LN, attention, GELU, residuals,
                 head, loss inputs) is compiled by inductor with fullgraph=True (a graph break raises). --lg-compile
                 disable = fallback: torch.compiler.disable around each lg forward (graph breaks, always works).
-                tern_counter has no compile path (in-backward state mutation). A compile failure is reported on that row
+                na_fp4_c8 has no compile path (in-backward state mutation). A compile failure is reported on that row
                 only. The 30 warmup steps absorb the compile time. Rows record `graphs` / `graph_breaks` (dynamo
                 counters) and `updates_per_step` (real update-kernel launches in one step; must equal #lg layers).
   --sdpa X      attention = F.scaled_dot_product_attention(is_causal=True) (flash) instead of the naive T x T softmax, for
@@ -46,7 +46,7 @@ lg6_fp4_h2, lg8_fp4_h2 (the latent grid, mx6/latent_grid.py via probes/lg_ab.py)
 Strong-baseline mode (see the flags): --precision bf16 (autocast of the whole model; custom-autograd counter linears stay
 fp32 islands), --adam-impl fused, arm "dense_strong" (= dense_nobias + bf16 + fused AdamW + torch.compile; the reference
 every other row is divided by in "vs dense_strong"), --preset tiny|d512|d1024|d2048|1b, --grad-checkpoint (dense / qat arms
-and lg arms on the native custom-op path; refused for na_* / tern / dense_rms and for the legacy lg path), --lr-sched cosine
+and lg arms on the native custom-op path; refused for na_* / dense_rms and for the legacy lg path), --lr-sched cosine
 (per-step lr change of the counter layers AND AdamW inside the timed step: proves that a schedule costs no recompiles; rows
 report graphs before/after the timed window), --estimate-only (analytic memory estimate per arm, no run).
 
@@ -87,8 +87,8 @@ import lg_ab                                            # noqa: E402  (probes/lg
 from mx6 import packed_na                               # noqa: E402
 from mx6.layer import MXNLinear                         # noqa: E402
 
-DEFAULT_ARMS = "dense_strong,dense_nobias,qat_fp4,tern_counter,na_fp4_c8,lg6_fp4_h2,lg8_fp4_h2"
-MODEL_COMPILE_ARMS = ("dense_nobias", "dense_bf16", "qat_fp4", "qat_tern", "qat_e2m1lad")
+DEFAULT_ARMS = "dense_strong,dense_nobias,qat_fp4,na_fp4_c8,lg6_fp4_h2,lg8_fp4_h2"
+MODEL_COMPILE_ARMS = ("dense_nobias", "dense_bf16", "qat_fp4", "qat_e2m1lad")
 
 # dense_strong = THE reference to beat: dense_nobias (nn.Linear bias=False) + bf16 autocast + fused AdamW + torch.compile.
 # It is an alias handled here (e1_quality has no such arm): built as dense_nobias, always bf16 / fused / compiled.
@@ -151,7 +151,7 @@ def amp_ctx(precision: str, dev: str):
 
 
 def has_custom_autograd_linears(model) -> bool:
-    """True if any block linear is not a plain nn.Linear (mx6 / lg / tern / dense_rms: stateful in-backward update)."""
+    """True if any block linear is not a plain nn.Linear (mx6 / lg / dense_rms: stateful in-backward update)."""
     return any(not isinstance(lin, torch.nn.Linear) for blk in model.blocks for lin in (blk.qkv, blk.proj, blk.fc, blk.out))
 
 
@@ -159,7 +159,7 @@ def checkpoint_refusal(model, variant: str = "eager", lg_compile: str = "op"):
     """None if torch.utils.checkpoint is safe for every block linear of `model`, else the reason (a message). Safe: plain
     nn.Linear, and LatentGridLinear on the NATIVE CUSTOM-OP path (native_enabled(), generator None, ops available; the
     update lives only in the backward op, the recomputed forward has no side effect, there is no _pending guard). Unsafe:
-    the autograd.Function paths (na_* / tern / dense_rms / lg legacy): the recompute trips the one-forward-per-backward
+    the autograd.Function paths (na_* / dense_rms / lg legacy): the recompute trips the one-forward-per-backward
     guard (_pending / weight._version) or would apply the in-backward update twice."""
     from mx6.latent_grid import HAS_LG_OPS, LatentGridLinear
     bad, why_lg = [], None
@@ -203,7 +203,7 @@ def estimate_memory(base_arm: str, d: int, layers: int, batch: int, seq: int, vo
              block inputs (tokens x d x act bytes x layers) + ONE block's full activations (the recompute)
       logits tokens x vocab x (act + 4 fp32 copy + 4 grad)
       trans  lg only: decoded bf16 weight + bf16 grad_w of the largest layer (4 d^2 each, 2 B)"""
-    adam = base_arm in ("dense_bf16", "dense_nobias") or base_arm in ("qat_tern", "qat_fp4", "qat_e2m1lad")
+    adam = base_arm in ("dense_bf16", "dense_nobias") or base_arm in ("qat_fp4", "qat_e2m1lad")
     if not (adam or base_arm.startswith("lg")):
         return None
     a = _analytic(d, layers, vocab)
@@ -299,7 +299,7 @@ class Spans:
 
 
 def instrument(model, spans: Spans) -> dict:
-    """update: apply_update_ of mx6 / lg / dense_rms layers (tern: the fused-kernel call); decode: weight() of
+    """update: apply_update_ of mx6 / lg / dense_rms layers; decode: weight() of
     mx6 / lg layers, quantized_weight() of qat layers."""
     found = {"update": 0, "decode": 0}
     for blk in model.blocks:
@@ -541,7 +541,7 @@ def bench_one(arm: str, d: int, variant: str, args, e1, vocab: int, dev: str, cu
            "grad_checkpoint": use_ckpt, "error": None}
     model = opt = spans = fwd = step = batches = None
     try:
-        lr = e1.arm_lr(base_arm, SimpleNamespace(lr=args.lr, tern_lr=args.tern_lr, dense_rms_lr=0.01, qat_lr=None,
+        lr = e1.arm_lr(base_arm, SimpleNamespace(lr=args.lr, dense_rms_lr=0.01, qat_lr=None,
                                             adam_lr=args.adam_lr))
         kind = ("na" if base_arm.startswith("na_") else "lgmodel" if base_arm.startswith("lg") else
                 "model" if base_arm in MODEL_COMPILE_ARMS else None)
@@ -580,7 +580,7 @@ def bench_one(arm: str, d: int, variant: str, args, e1, vocab: int, dev: str, cu
                     rec["lg_ckpt_op_path"] = True
                 rec["checkpointed_blocks"] = enable_grad_checkpoint(model)
             if precision != "fp32":
-                # custom-autograd counter linears (mx6 / lg / tern) cannot take bf16 (backward runs outside autocast ->
+                # custom-autograd counter linears (mx6 / lg) cannot take bf16 (backward runs outside autocast ->
                 # dtype mismatch): their forward becomes an fp32 island (autocast off, fp32 in/out); nn.Linear/QAT: autocast
                 rec["fp32_islands"] = e1.fp32_islands(model)
             if adam_impl == "fused":                       # same groups / lr / defaults, fused multi-tensor kernel
@@ -749,8 +749,8 @@ def markdown(meta: dict, recs: list[dict]) -> str:
                  f"{_f(r.get('decode_ms'))} | {_f(r.get('peak_mem_mb'), 0)} | {_f(r.get('resident_mb'), 0)} | "
                  f"{_f(r['state_mb'])} | {_f(r['state_grad_mb'])} | {note} |")
     L += ["", "ms/step = wall clock of the synchronized timed window / steps (headline); ev median = median of per-step CUDA "
-          "events. fwd/bwd/opt = median of the phase steps; update = time inside apply_update_ (tern: the fused-kernel call "
-          "only), decode = weight()/quantized_weight(); both are subsets of bwd / fwd. peak/resident = CUDA memory above "
+          "events. fwd/bwd/opt = median of the phase steps; update = time inside apply_update_"
+          ", decode = weight()/quantized_weight(); both are subsets of bwd / fwd. peak/resident = CUDA memory above "
           "what was allocated before the model (nan on CPU); state/+grad = analytic (bits/8 x block-linear params; "
           "+grad = resident gradient bytes), see e1_quality's docstring. model TFLOPS = 6 x total params x tok/s (attention "
           "FLOPs not counted). vs dense_strong / vs dense = ms/step ratio (<1 = faster). 'fp32 linears' = under --precision "
@@ -781,7 +781,7 @@ def main(argv=None) -> int:
     ap.add_argument("--heads", type=int, default=None, help="attention heads; 0 = d/64 (min 1) (default 0, or the preset's)")
     ap.add_argument("--precision", default="fp32", choices=["fp32", "bf16"],
                     help="fp32 (default, as before) or bf16 = torch.autocast(bfloat16) around the forward of the WHOLE model "
-                         "(fp32 master weights + AdamW). Custom-autograd counter linears (na_*/lg*/tern) stay fp32 islands. "
+                         "(fp32 master weights + AdamW). Custom-autograd counter linears (na_*/lg*) stay fp32 islands. "
                          "dense_strong is always bf16")
     ap.add_argument("--adam-impl", default="foreach", choices=["foreach", "fused"],
                     help="AdamW implementation of the AdamW arms and of emb/LN/head everywhere: foreach (default, as before) "
@@ -789,7 +789,7 @@ def main(argv=None) -> int:
     ap.add_argument("--grad-checkpoint", action="store_true",
                     help="torch.utils.checkpoint (non-reentrant) per block (fits big presets). Allowed: dense_* / qat_* and "
                          "lg* on the native custom-op path (the update is in the backward op only; the arm is switched to "
-                         "that path even in eager). REFUSED (row FAILED) for na_* / tern / dense_rms / legacy lg: the "
+                         "that path even in eager). REFUSED (row FAILED) for na_* / dense_rms / legacy lg: the "
                          "recompute breaks their one-forward-per-backward guard")
     ap.add_argument("--lr-sched", default="const", choices=["const", "cosine"],
                     help="const (default) | cosine: every step sets a new lr for the counter layers AND AdamW (e1_quality.sched_lr: "
@@ -804,7 +804,6 @@ def main(argv=None) -> int:
     ap.add_argument("--topk", type=int, default=10)
     ap.add_argument("--no-profile", action="store_true", help="skip the torch.profiler kernel table")
     ap.add_argument("--lr", type=float, default=0.01, help="counter lr of the mx6 / lg arms")
-    ap.add_argument("--tern-lr", type=float, default=3e-2)
     ap.add_argument("--adam-lr", type=float, default=3e-3)
     ap.add_argument("--headroom", type=float, default=2.0, help="na_* arms: --headroom-mode ladder --headroom h")
     ap.add_argument("--lg-native", default="auto", choices=["auto", "on", "off"],
@@ -865,7 +864,7 @@ def main(argv=None) -> int:
     meta = {"device": torch.cuda.get_device_name(0) if cuda else "cpu", "torch": torch.__version__, "triton": triton_v,
             "cuda": torch.version.cuda if cuda else None, "batch": args.batch, "seq": args.seq, "layers": args.layers,
             "warmup": args.warmup, "steps": args.steps, "matmul_precision": args.matmul_precision, "arms": arms,
-            "widths": widths, "fused": args.fused, "headroom": args.headroom, "lr": args.lr, "tern_lr": args.tern_lr,
+            "widths": widths, "fused": args.fused, "headroom": args.headroom, "lr": args.lr,
             "adam_lr": args.adam_lr, "precision": args.precision, "adam_impl": args.adam_impl,
             "grad_checkpoint": args.grad_checkpoint, "preset": args.preset, "sdpa": bool(args.sdpa_on),
             "lg_compile": args.lg_compile,

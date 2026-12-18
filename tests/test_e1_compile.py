@@ -1,5 +1,5 @@
 """e1_quality / lg_ab --compile: lg arms compile fullgraph over the custom ops with ONE graph for the whole cosine schedule,
-dense / qat compile plainly, na_* / tern_* are refused with a message; eval is eager and never updates; lg_ab parses the
+dense / qat compile plainly, na_* are refused with a message; eval is eager and never updates; lg_ab parses the
 *_nvfp4fwd arm. CPU, backend aot_eager."""
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def test_dense_arm_compiles(e1):
     assert r["compile"]["kind"] == "plain" and r["compile"]["graphs"] >= 1 and r["val"] == r["val"]
 
 
-@pytest.mark.parametrize("arm", ["na_fp4_c8", "tern_counter", "dense_rms"])
+@pytest.mark.parametrize("arm", ["na_fp4_c8", "dense_rms"])
 def test_unsupported_arms_are_refused_with_a_message(e1, arm):
     assert "not supported" in e1.compile_refusal(arm) and arm in e1.compile_refusal(arm)
     with pytest.raises(ValueError, match="--compile is not supported"):

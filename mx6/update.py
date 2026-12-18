@@ -1,6 +1,6 @@
 """The update: stochastic rounding on the E2M1 ladder + 2-bit error feedback.
 
-Framework-free maths (docs/UPDATE.md). No autograd, no modules РІР‚вЂќ just tensors in,
+Framework-free maths (docs/UPDATE.md). No autograd, no modules - just tensors in,
 tensors out, so the same functions can be tested on CPU and called from a kernel
 reference later.
 
@@ -48,7 +48,7 @@ def delta(codes: torch.Tensor, mode: str = "rel") -> torch.Tensor:
     """The step that a residual coefficient multiplies, in units of the block scale.
 
     ``rel`` (default) uses the local gap, so the residual keeps the same *relative*
-    precision everywhere. ``abs`` uses one scale step everywhere РІР‚вЂќ simpler, but the
+    precision everywhere. ``abs`` uses one scale step everywhere - simpler, but the
     feedback becomes useless at the top of the ladder (gap 2.0 vs 0.5 at the bottom).
     """
     if mode == "abs":
@@ -149,11 +149,11 @@ def step_with_integrator(values: torch.Tensor, acc: torch.Tensor, scale: torch.T
                          decay: float = 0.0, headroom: float = 6.0,
                          scale_mode: str = "headroom", lr_mode: str = "abs"
                          ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Ternary-style accumulator: integrate gradient ticks, carry into the value at +-C.
+    """Signed accumulator: integrate gradient ticks, carry into the value at +-C.
 
     cc holds integers in [-(C-1), C-1] with C = (states + 1) // 2, i.e. the visible
     weight only moves when the accumulated pressure crosses a full ladder step. This is
-    momentum stored in the weight word, and it is what the ternary design had with C=11.
+    momentum stored in the weight word.
     """
     C = (states + 1) // 2
     s = pack.scale_floats(scale).repeat_interleave(pack.BLOCK, dim=1)

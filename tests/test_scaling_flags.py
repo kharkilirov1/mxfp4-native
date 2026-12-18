@@ -298,12 +298,12 @@ def test_bench_is_fail_soft_per_arm_and_reports_missing_compile_paths(tmp_path):
     bad, good = js["results"]
     assert bad["arm"] == "bogus_arm" and "ValueError" in bad["error"] and good["error"] is None
     assert "FAILED" in md
-    ns = bench.argparse.Namespace(lr=0.01, tern_lr=3e-2, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2,
+    ns = bench.argparse.Namespace(lr=0.01, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2,
                                   seq=16, warmup=1, steps=1, phase_steps=0, no_profile=True, topk=3, fused="off",
                                   seed=0)
     e1b = lg_ab.install(lg_ab.load_e1(register=False))
     e1b.DEV = "cpu"
-    r = bench.bench_one("tern_counter", 32, "compile", ns, e1b, 64, "cpu")
+    r = bench.bench_one("dense_rms", 32, "compile", ns, e1b, 64, "cpu")
     assert "no compile path" in r["error"]
     r = bench.bench_one("lg6_fp4_h2", 32, "fastpack", ns, e1b, 64, "cpu")
     assert "only applies to na_" in r["error"]
@@ -375,7 +375,7 @@ def test_bench_one_cuda_branch_with_faked_events_and_memory(monkeypatch):
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda *a, **k: mem["peak"])
     e1b = lg_ab.install(lg_ab.load_e1(register=False))
     e1b.DEV, e1b.SCALE_FORMAT, e1b.HEADROOM_MODE, e1b.HEADROOM = "cpu", "nvfp4", "ladder", 2.0
-    ns = bench.argparse.Namespace(lr=0.01, tern_lr=3e-2, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2, seq=16,
+    ns = bench.argparse.Namespace(lr=0.01, adam_lr=3e-3, headroom=2.0, layers=1, heads=0, batch=2, seq=16,
                                   warmup=1, steps=3, phase_steps=2, no_profile=True, topk=3, fused="off", seed=0)
     for arm in ("dense_nobias", "na_fp4_c8", "lg6_fp4_h2"):
         r = bench.bench_one(arm, 32, "eager", ns, e1b, 64, "cpu", cuda=True)

@@ -440,8 +440,7 @@ class _MXNFunction(torch.autograd.Function):
 class MXNLinear(nn.Module):
     """Packed (value, accumulator) linear layer — per-param momentum in one word.
 
-    The value and accumulator are packed into a single code word (like the
-    ternary counter on ``main``), so there is no separate accumulator buffer.
+    The value and accumulator are packed into a single code word, so there is no separate accumulator buffer.
     The forward pass reads only the value; the accumulator is invisible to
     inference.
 

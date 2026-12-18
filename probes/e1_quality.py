@@ -25,18 +25,11 @@ Arms (measured bits/param at d=128):
                         c1 = 15 codes (4 bit), c2 = 45 (6), c4 = 105 (7), c8 = 225 (8), c9 = 255 (8),
                         c10..c16 > 256 codes (9 bit; the unpacked code is held in int16, not uint8).
                         Bits/param = code bits + 0.5 (E4M3/16 scale, --scale-format nvfp4) + RMS.
-    tern_counter        main project's ternary counter layer (memory_native.PackedRMSCounterLinear,
-                        6-bit state, fp activations saved -> comparable with the mx6 arms);
-                        tern_counter_int4 = same + act_save_bits=4 (SHOOTOUT.md "counter+int4").
-                        See the TERN_* block below for every hyperparameter and its source.
-                        Needs `memory_native` importable (PYTHONPATH=<dir containing memory_native>).
-                        --tern-lr sets its lr (default 3e-3); --lr is for the mx6 arms only.
 
 Gap-decomposition arms (opt-in; all linears BIAS-FREE; see the DENSE_/QAT_ block below):
     dense_nobias        nn.Linear(bias=False) + AdamW (incl. weight_decay 0.01): dense_bf16 minus the bias.
     dense_rms           fp32 weights, mx6's RMS-normalised step w -= lr*g_hat (no momentum, no decay),
                         NOT in AdamW. --dense-rms-lr (default 0.01), follows --sched.
-    qat_tern            BitNet b1.58 fake-quant (per-row absmean), latent fp32 + AdamW, STE.
     qat_fp4             NVFP4 fake-quant, full E2M1 {0,.5,1,1.5,2,3,4,6}, block 16, E4M3 scale + fp32.
     qat_e2m1lad         same NVFP4 scaling, values restricted to mx6's e2m1 ladder {0,.5,1,6}.
                         --qat-lr (default = --adam-lr) is the lr of the qat_* latent weights.
@@ -58,7 +51,7 @@ Data / model size / memory (scaling study; every default = the previous behaviou
       n_lin  = 12 d^2 per block (qkv 3d^2 + proj d^2 + fc 4d^2 + out 4d^2)         [counter-layer params]
       state  = measured_bits / 8 * n_lin      bytes of PERSISTENT training state of the block linears.
                AdamW arms (dense_*, qat_*): 96 bit = 12 B/param (fp32 master + AdamW m + v);
-               mx6 / lg / tern arms: measured bits (code + block scales + fp32 RMS rows), e.g. 6.69 bit = 0.836 B/param.
+               mx6 / lg arms: measured bits (code + block scales + fp32 RMS rows), e.g. 6.69 bit = 0.836 B/param.
       +grad  = state + 4 B * n_lin (AdamW arms: every fp32 gradient is resident until opt.step) or
                state + 4 B * (largest single layer) (in-backward-update arms: grad_w is consumed layer by layer).
       other  = 12 B * (emb + pos + LN + head): fp32 + AdamW in EVERY arm, a constant offset.
@@ -136,73 +129,9 @@ CLIP_WINDOW = 100        # steps averaged for the reported clip fraction
 COUNTER_WD = 0.0
 SCALE_LR = 0.0
 
-# --- Main project's ternary counter arms ("tern_counter", "tern_counter_int4") -----------------
-# Layer: memory_native.packed.PackedRMSCounterLinear == make_linear("counter_packed", ...)
-#        (src/memory_native/baselines.py make_linear), the kind named in SHOOTOUT.md:8
-#        ("counter_packed + int4 acts"). Bias-free (CLAUDE.md "Counter layers are bias-free");
-#        6-bit state packed 4 codes / 3 bytes (packed.py:1-10), requires in_features % 4 == 0.
-# NOTE the SHOOTOUT runner itself (a Kaggle kernel) is NOT in the repo, so its exact lr is
-# unrecoverable; the values below are the in-repo recipe it corresponds to:
-TERN_C = 11              # C=11: tests/test_reversible_gpt.py:11, research/experiments/gpu_acceleration_bench.py:39,
-                         #   MotifCL docs/TERNARY15M_PRETRAIN_RESULTS.md:39. Max for packed (packed.py _validate_packed_C).
-                         #   (cli.py:100 charlm default is C=8; class default C_DEFAULT=8, counter.py:58.)
-TERN_LR = 3e-3           # counter lr (peak). cli.py:102 --fs-lr-rms 3e-3 (the RMS kinds), tests/test_reversible_gpt.py:11.
-                         #   NOT the class default 0.04 (counter.py:366, that is for the non-RMS kind). MotifCL used 4e-3
-                         #   cosine->4e-4. Override with --tern-lr. Schedule = harness --sched (warmup 2%, cosine to 10%),
-                         #   same shape as MotifCL (2% warmup, min 10%).
-TERN_LR_SCALE = 2e-4     # per-row scale lr, held CONSTANT (not scheduled): counter.py:367, cli.py:103,
-                         #   tests/test_reversible_gpt.py:11. (MotifCL used lr_scale=0.)
-TERN_RMS_BETA = 0.9      # counter.py:718 (RMSCounterLinear default; _rms_eager_pre_sr counter.py:99-121); MotifCL same
-TERN_RMS_EPS = 1e-3      # counter.py:718; MotifCL same
-TERN_INIT_GAIN = 1.0     # counter.py:368; models.py Block passes 1.0 for qkv/fc (0.5/sqrt(L) only for proj/fc2 there - not used here)
-# Scales: row-scale layer = one fp32 scale per OUTPUT ROW (counter.py `scale` buffer, [out,1]), no group scales
-#   (GroupScale* is a separate kind, not used in the shootout). Persistent per layer: 6 b/param + (scale+v+s_base) 12 B/row.
-TERN_ARMS = {            # arm -> act_save_bits (counter.py:372: 0 = save fp x, 4 = save unbiased int4 Q(x) for grad_w only;
-                         #   the forward always uses fp x, so act quant only perturbs the update)
-    "tern_counter": 0, "tern_counter_noact": 0, "tern_counter_int4": 4,
-}
-# update path is eager-only: exactly one forward per backward (CLAUDE.md gotchas); evaluate() is @torch.no_grad().
-
-
-def is_tern_arm(arm: str) -> bool:
-    return arm in TERN_ARMS
-
-
-def is_tern(m: nn.Module) -> bool:
-    """A main-project row-scale RMS counter layer (duck-typed so no memory_native import is needed)."""
-    return hasattr(m, "rms_beta") and hasattr(m, "_decode_rows") and hasattr(m, "C") \
-        and hasattr(m, "in_features")
-
-
-def _counter_cls():
-    """Import memory_native lazily (mx6-only runs must not need it). Needs PYTHONPATH to contain
-    a directory with memory_native/; falls back to <ancestor>/src/memory_native in a repo checkout."""
-    try:
-        from memory_native.packed import PackedRMSCounterLinear
-    except ImportError:
-        for p in Path(__file__).resolve().parents:
-            if (p / "src" / "memory_native" / "__init__.py").exists():
-                sys.path.insert(0, str(p / "src"))
-                break
-        from memory_native.packed import PackedRMSCounterLinear
-    return PackedRMSCounterLinear
-
-
-def tern_persistent_bytes(m: nn.Module) -> int:
-    """Persistent bytes of a main-project counter layer: every buffer that goes into state_dict
-    (packed state + fp32 row scale + fp32 RMS second moment v + fp32 s_base), i.e. what a
-    checkpoint holds. The layer exposes no persistent_bytes(); non-persistent diagnostics
-    (weight_flips, update_events, _t_cache) are excluded."""
-    skip = getattr(m, "_non_persistent_buffers_set", set())
-    return sum(b.numel() * b.element_size() for n, b in m.named_buffers(recurse=False)
-               if n not in skip)
-
-
 def layer_persistent_bytes(m: nn.Module):
     if hasattr(m, "persistent_bytes") and hasattr(m, "in_features"):
         return m.persistent_bytes()
-    if is_tern(m):
-        return tern_persistent_bytes(m)
     return None
 
 
@@ -311,7 +240,7 @@ def split_ids(ids: torch.Tensor, val_frac: float):
     return ids[:n_train], ids[n_train:]
 
 
-# --- Gap-decomposition arms: dense_nobias, dense_rms, qat_tern, qat_fp4, qat_e2m1lad --------------
+# --- Gap-decomposition arms: dense_nobias, dense_rms,  qat_fp4, qat_e2m1lad --------------
 # The G4 comparison dense_bf16+AdamW vs the counters confounds FORMAT with OPTIMIZER: dense has a bias,
 # momentum (AdamW m) and weight decay (AdamW default 0.01); the counters are bias-free, take RMS-
 # normalised steps with no momentum and no decay, and the mx6 block scales are frozen. These arms
@@ -322,10 +251,10 @@ def split_ids(ids: torch.Tensor, val_frac: float):
 #   dense_rms     fp32 weights, mx6's RMS step, no quantisation       -> optimizer effect (vs dense_nobias)
 #                                                                      and format effect (vs na_*)
 #   qat_*         fp32 latent + AdamW, quantised forward, STE         -> capacity of the FORMAT under a good
-#                                                                      optimizer (vs na_* / tern_counter)
+#                                                                      optimizer (vs na_*)
 DENSE_ADAM_ARMS = ("dense_bf16", "dense_nobias")                 # all weights in one AdamW group
 DENSE_RMS_ARM = "dense_rms"
-QAT_ARMS = {"qat_tern": "tern", "qat_fp4": "fp4", "qat_e2m1lad": "e2m1lad"}   # arm -> fake-quant mode
+QAT_ARMS = {"qat_fp4": "fp4", "qat_e2m1lad": "e2m1lad"}   # arm -> fake-quant mode
 # Training-time state of an AdamW arm: fp32 master + m + v = 96 bit/param. For the qat_* arms this is the
 # LATENT (training) width, NOT the deployed width of the quantised format (1.58 / ~4.5 bit).
 ADAM_STATE_BITS = 96.0
@@ -414,15 +343,6 @@ class DenseRMSLinear(nn.Module):
         return f"in_features={self.in_features}, out_features={self.out_features}, lr={self.lr}"
 
 
-@torch.no_grad()
-def fq_tern(w: torch.Tensor) -> torch.Tensor:
-    """BitNet b1.58 weight fake-quant, per OUTPUT ROW: gamma = mean_in|w|, w_q = gamma*clamp(round(w/gamma),-1,1).
-    (The paper uses one absmean per tensor; per row is what the task asks for. torch.round = half to even;
-    ties have measure zero.) Computed without autograd: the gradient comes from the STE wrapper."""
-    g = w.abs().mean(dim=1, keepdim=True).clamp_min(1e-8)
-    return g * torch.clamp(torch.round(w / g), -1.0, 1.0)
-
-
 _QAT_FMT = {   # C=1: pure value codebook (no accumulator) -- only fit / round_idx / signed are used
     "fp4": PackedNA(E2M1_FULL, C=1, scale_format="nvfp4"),
     "e2m1lad": PackedNA(LADDERS["e2m1"], C=1, scale_format="nvfp4"),
@@ -440,7 +360,7 @@ def fq_nvfp4(w: torch.Tensor, fmt: PackedNA) -> torch.Tensor:
     return fmt.signed.to(w.device)[fmt.round_idx(w / s)] * s
 
 
-QAT_FQ = {"tern": fq_tern,
+QAT_FQ = {
           "fp4": lambda w: fq_nvfp4(w, _QAT_FMT["fp4"]),
           "e2m1lad": lambda w: fq_nvfp4(w, _QAT_FMT["e2m1lad"])}
 
@@ -488,13 +408,9 @@ def make_linear(arm: str, i: int, o: int, lr: float) -> nn.Module:
     if arm == "dense_nobias":
         return nn.Linear(i, o, bias=False)
     if arm == DENSE_RMS_ARM:
-        return DenseRMSLinear(i, o, lr=lr)       # beta 0.9 / eps 1e-3 = MXNLinear's defaults (not the tern ones)
+        return DenseRMSLinear(i, o, lr=lr)       # beta 0.9 / eps 1e-3 = MXNLinear's defaults
     if arm in QAT_ARMS:
         return QATLinear(i, o, QAT_ARMS[arm])
-    if arm in TERN_ARMS:
-        return _counter_cls()(i, o, C=TERN_C, lr=lr, lr_scale=TERN_LR_SCALE,
-                              rms_beta=TERN_RMS_BETA, rms_eps=TERN_RMS_EPS,
-                              init_gain=TERN_INIT_GAIN, act_save_bits=TERN_ARMS[arm])
     if arm == "s9_nibble":
         return MX6Linear(i, o, integrator=0, compact_state=True, lr=lr)
     if arm == "na5":
@@ -591,11 +507,7 @@ def expected_bits(model: nn.Module, arm: str) -> float:
     total = 0.0
     params = 0
     for m in model.modules():
-        if is_tern(m):                          # 6-bit packed code + fp32 {scale, v, s_base} per row
-            p = m.in_features * m.out_features
-            total += (6.0 + 3 * 32.0 / m.in_features) * p
-            params += p
-        elif isinstance(m, DenseRMSLinear):     # fp32 weight + fp32 v_rms per row (no quantisation)
+        if isinstance(m, DenseRMSLinear):     # fp32 weight + fp32 v_rms per row (no quantisation)
             p = m.in_features * m.out_features
             total += (32.0 + 32.0 / m.in_features) * p
             params += p
@@ -631,7 +543,7 @@ def autocast_ctx(precision: str = "fp32", device: str | None = None):
 
 
 def fp32_islands(model: nn.Module) -> int:
-    """bf16 support for the CUSTOM-autograd block linears (mx6 / latent-grid / tern / dense_rms: x @ W^T lives inside a
+    """bf16 support for the CUSTOM-autograd block linears (mx6 / latent-grid / dense_rms: x @ W^T lives inside a
     torch.autograd.Function whose backward runs OUTSIDE autocast -> bf16 grad_out vs fp32 saved x = dtype mismatch).
     Each such linear's forward becomes: autocast OFF, input cast to fp32, fp32 output (instance attribute; the module
     and its apply_update_ / weight() are untouched). Consequence: the counter arms' OWN matmuls stay fp32 (no tensor
@@ -656,7 +568,7 @@ def fp32_islands(model: nn.Module) -> int:
 
 def compile_kind(arm: str):
     """--compile support: "lg" (latent grid: opaque custom ops, fullgraph), "plain" (dense_* / qat_*: plain torch.compile),
-    None (na_* / tern_* / dense_rms / s9 ...: the in-backward state mutation cannot be traced -> refused)."""
+    None (na_* / dense_rms / s9 ...: the in-backward state mutation cannot be traced -> refused)."""
     if arm.startswith("lg"):
         return "lg"
     if arm in DENSE_ADAM_ARMS or is_qat_arm(arm):
@@ -669,7 +581,7 @@ def compile_refusal(arm: str):
     if compile_kind(arm) is not None:
         return None
     return (f"--compile is not supported for arm {arm!r}: its state is updated by a custom autograd.Function inside backward "
-            f"(na_* counters, tern_*, dense_rms, s9_*), which torch.compile cannot trace without graph breaks / double "
+            f"(na_* counters, dense_rms, s9_*), which torch.compile cannot trace without graph breaks / double "
             f"updates. Compilable arms: lg*_fp4*, dense_bf16 / dense_nobias, qat_*. Drop this arm or --compile.")
 
 
@@ -773,19 +685,12 @@ def magnitude_histogram(model: nn.Module):
     """
     counts = None
     fmt = None
-    tern = None
     for m in model.modules():
         if hasattr(m, "fmt") and hasattr(m, "codes"):
             idx = (m.codes.to(torch.long) // m.fmt.acc_levels).flatten()
             c = torch.bincount(idx, minlength=m.fmt.n_vals).float()
             counts = c if counts is None else counts + c
             fmt = m.fmt
-        elif is_tern(m):                         # ternary counter: fraction at -1 / 0 / +1
-            t, _ = m._decode_rows(0, m.out_features)
-            c = torch.bincount((t.to(torch.long) + 1).flatten(), minlength=3).float()
-            tern = c if tern is None else tern + c
-    if counts is None and tern is not None:
-        return [-1, 0, 1], (tern / tern.sum()).tolist()
     if counts is None:
         return None
     counts = counts / counts.sum()
@@ -809,8 +714,7 @@ def sched_lr(sched: str, base: float, step: int, total: int,
             lr_min + 0.5 * (base - lr_min) * (1 + cos(pi * t / T)),
             t = step - W, T = total - W, lr_min = min_frac * base.
             So lr(W) == base and lr(total) == lr_min (the last real step, total - 1,
-            is one tick above it). Same shape as scripts/run_tail.py (cosine) and the
-            MotifCL ternary-15M pretrain (2 % warmup, min 10 %).
+            is one tick above it).
     """
     if sched == "const":
         return base
@@ -829,8 +733,8 @@ def set_counter_lr(model: nn.Module, lr: float, scale_frac: float | None = None)
     `scale_frac` (= scheduled lr / peak lr): layers with a learnable block scale (--scale-lr) get
     scale_lr = scale_lr_base * scale_frac, so it follows the same schedule; None leaves it alone."""
     for m in model.modules():
-        if hasattr(m, "lr") and (hasattr(m, "apply_update_") or is_tern(m)):
-            m.lr = lr            # main-project counter layer: lr read in _eff_lr()/_fused_update (counter.py:516)
+        if hasattr(m, "lr") and (hasattr(m, "apply_update_")):
+            m.lr = lr
         if scale_frac is not None and getattr(m, "scale_lr_base", 0.0) > 0.0:
             m.scale_lr = m.scale_lr_base * scale_frac
 
@@ -838,11 +742,9 @@ def set_counter_lr(model: nn.Module, lr: float, scale_frac: float | None = None)
 @torch.no_grad()
 def deployed_weight(m: nn.Module) -> torch.Tensor:
     """The weight the forward pass actually multiplies by: fake-quantised (QAT), decoded rung * scale
-    (mx6), row-scale * ternary (tern counter), or the fp32 weight (dense arms)."""
+    (mx6), or the fp32 weight (dense arms)."""
     if hasattr(m, "quantized_weight"):
         return m.quantized_weight().detach().float()
-    if is_tern(m):
-        return m._dense_weight(torch.float32).detach()
     w = m.weight() if callable(m.weight) else m.weight
     return w.detach().float()
 
@@ -881,9 +783,6 @@ def snapshot_values(model: nn.Module):
             snap.append((idx.to(torch.int8), m.fmt.n_vals))
         elif hasattr(m, "apply_update_") and hasattr(m, "codes"):  # MX6Linear: codes are values
             snap.append((m.codes.to(torch.int8), None))
-        elif is_tern(m):                     # ternary counter: value = t in {-1,0,+1}; nv=-1 marks "ternary"
-            t, _ = m._decode_rows(0, m.out_features)
-            snap.append((t.to(torch.int8), -1))
     return snap
 
 
@@ -898,10 +797,7 @@ def flip_edge(prev, cur):
     for (a, _), (b, nv) in zip(prev, cur):
         flips += (a != b).sum()
         n += b.numel()
-        if nv == -1:                      # ternary counter: "edge" = fraction of NONZERO weights (t = +-1)
-            edge += (b != 0).sum()
-            n_edge += b.numel()
-        elif nv is not None:
+        if nv is not None:
             edge += ((b == 0) | (b == nv - 1)).sum()
             n_edge += b.numel()
     return float(flips) / n, (float(edge) / n_edge if n_edge else float("nan"))
@@ -1074,10 +970,8 @@ def run_arm(arm: str, seed: int, d: int, steps: int, batch: int, seq: int,
 
 
 def arm_lr(arm: str, args) -> float:
-    """Peak lr handed to run_arm for `arm`: tern_* -> --tern-lr, dense_rms -> --dense-rms-lr, qat_* ->
+    """Peak lr handed to run_arm for `arm`: dense_rms -> --dense-rms-lr, qat_* ->
     --qat-lr (default --adam-lr; it is the AdamW lr of the latent weights), everything else -> --lr."""
-    if is_tern_arm(arm):
-        return args.tern_lr
     if arm == DENSE_RMS_ARM:
         return args.dense_rms_lr
     if is_qat_arm(arm):
@@ -1106,10 +1000,7 @@ def main(argv=None) -> int:
     ap.add_argument("--seq", type=int, default=128)
     ap.add_argument("--seeds", default="0,1")
     ap.add_argument("--lr", type=float, default=0.01,
-                    help="counter lr of the mx6 arms (NOT used by tern_* arms, see --tern-lr)")
-    ap.add_argument("--tern-lr", type=float, default=TERN_LR,
-                    help="peak counter lr of the tern_* arms (main-project ternary counter); "
-                         "follows --sched like --lr. Default = recipe value 3e-3")
+                    help="counter lr of the mx6 arms")
     ap.add_argument("--adam-lr", type=float, default=3e-3)
     ap.add_argument("--dense-rms-lr", type=float, default=0.01,
                     help="peak lr of the dense_rms arm (fp32 weights, mx6's RMS-normalised step, no "
@@ -1170,7 +1061,7 @@ def main(argv=None) -> int:
                          "softmax (same maths, different rounding; default OFF so quality numbers stay unchanged)")
     ap.add_argument("--compile", action="store_true",
                     help="torch.compile the TRAINING forward: lg arms = opaque custom ops + fullgraph=True (graph break "
-                         "raises), dense_* / qat_* = plain compile; na_* / tern_* / dense_rms are refused. Works with "
+                         "raises), dense_* / qat_* = plain compile; na_* / dense_rms are refused. Works with "
                          "--precision bf16, --sdpa and --sched cosine (lr is a device buffer: no per-step recompiles; the "
                          "graph count is printed after each run). Evaluation stays eager (no_grad, never updates).")
     ap.add_argument("--compile-backend", default=None,
@@ -1243,16 +1134,11 @@ def main(argv=None) -> int:
     if DENSE_RMS_ARM in arm_set:
         extra.append(f"dense_rms_lr={args.dense_rms_lr:g}")
     if any(is_qat_arm(a) for a in arm_set):
-        extra.append(f"qat_lr={arm_lr('qat_tern', args):g}")
+        extra.append(f"qat_lr={arm_lr('qat_fp4', args):g}")
     if any(a.startswith("na_") for a in arm_set):
         extra.append(f"counter_wd={args.counter_wd:g} scale_lr={args.scale_lr:g}")
     if extra:
         print("gap arms: " + " ".join(extra), flush=True)
-    if any(is_tern_arm(a.strip()) for a in args.arms.split(",")):
-        _counter_cls()                          # may add <repo>/src to sys.path
-        import memory_native
-        print(f"tern arms: memory_native={memory_native.__file__} tern_lr={args.tern_lr:g} C={TERN_C} "
-              f"lr_scale={TERN_LR_SCALE:g} rms_beta={TERN_RMS_BETA:g} rms_eps={TERN_RMS_EPS:g}", flush=True)
 
     results = []
     for arm in args.arms.split(","):
