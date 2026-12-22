@@ -145,7 +145,7 @@ def test_dense_rms_not_in_adamw_trains_and_guards():
         opt.zero_grad()
         loss.backward()
         opt.step()
-        losses.append(float(loss))
+        losses.append(loss.detach().item())
     assert all(not torch.equal(a, m.weight) for a, m in zip(w0, _block_linears(model)))
     assert losses[-1] < losses[0] - 0.5
     model(x)                                                              # forward without backward ...

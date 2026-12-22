@@ -168,6 +168,9 @@ def step_with_integrator(values: torch.Tensor, acc: torch.Tensor, scale: torch.T
         opposed = (acc != 0) & (torch.sign(ticks) != torch.sign(acc.to(torch.float32)))
         ticks = torch.where(opposed, torch.zeros_like(ticks), ticks)
     cc = stochastic_round_int(acc.to(torch.float32) + ticks, generator)
+    # More than 14 rungs always hits a rail. Bound before narrowing
+    # so tiny or zero-initialized blocks cannot reverse the update.
+    cc = cc.clamp(-16 * C, 16 * C)
     carry = torch.trunc(cc / C)
     index = signed_index(values)
     moved = index + carry.to(torch.int16)
@@ -299,6 +302,10 @@ def step_with_block_integrator(
     avg_abs_tick = ticks_blocks.abs().mean(dim=-1)            # [out, blocks]
     # stochastic round the average (keeps the integrator unbiased)
     sr = stochastic_round_int(avg_abs_tick, generator)
+    # Preserve the low remainder even beyond int32. Only the number
+    # of rungs can saturate, never the shared accumulator.
+    limit = 16 * C_block
+    sr = torch.where(sr >= limit, limit + torch.remainder(sr, C_block), sr)
     acc = acc + sr.to(torch.int32)
 
     # --- carry: step every weight when pressure crosses threshold -----------

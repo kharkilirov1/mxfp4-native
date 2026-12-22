@@ -18,3 +18,23 @@ dist/
 /pytest-of-*/
 /torchinductor_*/
 /tmp????????/
+
+# Generated BPE datasets, benchmark runs and local reports
+/wiki32/
+/wiki-runs*/
+/wiki32-*/
+/bench_out/
+/series03/
+/metal-smoke/
+/smoke/
+/probes/bench_out/
+/.bpe-*/
+*.safetensors.index.json
+
+# Workstation caches
+.DS_Store
+Thumbs.db
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
