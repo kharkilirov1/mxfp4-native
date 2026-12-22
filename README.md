@@ -2,7 +2,18 @@
 
 **Train a layer with 4-bit weights. Keep small updates in two bits.** MXFP4 Native is an experimental implementation of this idea for NVIDIA GPUs and Apple silicon. The compact layer updates its packed weights during backward, without keeping an FP32 copy or Adam moments for them.
 
-[PyTorch & CUDA](#pytorch-and-cuda) · [MLX & Metal](#mlx-and-metal) · [Measurements](#measurements) · [Weight format](#inside-a-block) · [Reproduce a run](docs/MAC_RESULTS.md)
+[Test your GPU](docs/HARDWARE.md) · [Measurements](#measurements) · [Weight format](#inside-a-block) · [Reproduce a run](docs/MAC_RESULTS.md) · [Cite](CITATION.cff)
+
+## Try it on your hardware
+
+From a [prepared checkout](docs/HARDWARE.md), run one command. The checks use synthetic inputs and need no dataset. Review the local `report.json` before sharing it. Failures and skips help us find gaps in hardware support.
+
+| Platform | What runs | Command | Share |
+| --- | --- | --- | --- |
+| [NVIDIA](#pytorch-and-cuda) | Triton forward and input-gradient checks | `python -m examples.hardware_report nvidia` | [CUDA report](https://github.com/kharkilirov1/mxfp4-native/issues/new?template=nvidia.yml) |
+| [Apple silicon](#mlx-and-metal) | Tiny Dense and MoE training steps on Metal | `python -m examples.hardware_report apple` | [Mac report](https://github.com/kharkilirov1/mxfp4-native/issues/new?template=apple.yml) |
+
+**What we know so far.** The 1B results below come from short runs on a Mac VM. Metal uses BF16 arithmetic with packed weights. We make no hardware FP4 MMA claim. Matched 1B CUDA and BF16 + AdamW measurements and long-run convergence are still open.
 
 ## Measurements
 
@@ -63,10 +74,9 @@ Use `MX6Linear(..., compact_state=True, integrator=3)` for this layout. The 25 b
 
 ## Help reproduce the results
 
-- **NVIDIA** — report the GPU, CUDA and PyTorch versions, plus the Triton pass and skip counts. The existing character-model profiler uses a different workload from the Mac benchmark.
-- **Apple silicon** — run the [same BPE workload](docs/MLX_BPE.md) on a physical Mac and report the chip, memory, MLX version, seed and context. Include the JSONL logs with local paths removed.
+On a physical Mac with [prepared WikiText data](docs/MLX_BPE.md), add `--data wiki32 --out hardware-reports/dense-2048` to the Apple command above. This runs the guarded 1B Dense experiment at context 2,048 after the checks pass.
 
-For an AdamW comparison, follow the [evaluation protocol](docs/EVALUATION.md). The latent-grid, NVFP4 and dense controls are separate experiments.
+[Hardware reports](docs/HARDWARE.md#community-results) separate test coverage from full training measurements. The CUDA character-model profiler uses a different workload. For a matched BF16 + AdamW control, follow the [evaluation protocol](docs/EVALUATION.md).
 
 ---
 

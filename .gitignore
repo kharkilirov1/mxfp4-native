@@ -21,6 +21,7 @@ dist/
 
 # Generated BPE datasets, benchmark runs and local reports
 /wiki32/
+/hardware-reports/
 /wiki-runs*/
 /wiki32-*/
 /bench_out/

@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "Please cite this software if you use MXFP4 Native in your research."
+title: "MXFP4 Native"
+type: software
+authors:
+  - name: Kharki
+version: "0.1.0"
+repository-code: "https://github.com/kharkilirov1/mxfp4-native"
+url: "https://github.com/kharkilirov1/mxfp4-native/releases/tag/v0.1.0"
+license: MIT

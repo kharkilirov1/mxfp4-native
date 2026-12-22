@@ -1,0 +1,29 @@
+name: "NVIDIA hardware report"
+description: "Share Triton kernel coverage on a CUDA GPU."
+title: "[NVIDIA] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run `python -m examples.hardware_report nvidia` from a [prepared checkout](https://github.com/kharkilirov1/mxfp4-native/blob/main/docs/HARDWARE.md).
+        Check the JSON before posting. Keep credentials, user names, serial numbers and private paths out of this public issue.
+  - type: input
+    id: machine
+    attributes:
+      label: Hardware and environment
+      placeholder: "GPU, VRAM, driver version, Linux or WSL2"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report or setup failure
+      description: "Paste report.json or the first relevant error if the script could not start. Please include any failing test names or skip reasons."
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Reproduction notes
+      description: "Mention local changes, non-default flags, or anything unexpected."

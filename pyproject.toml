@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mxfp4-native"
-version = "0.0.1"
-description = "Compact MXFP4 training layers and FP4 experiments for PyTorch"
+version = "0.1.0"
+description = "Packed MXFP4 training for PyTorch with CUDA and MLX with Metal"
 requires-python = ">=3.10"
 dependencies = ["torch>=2.4", "numpy>=1.24"]
 readme = "README.md"
